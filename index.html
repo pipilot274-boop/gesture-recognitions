@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="kk">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Жеке Жесттерді Тану</title>
+<style>
+body { background: #121212; color: #fff; font-family: Arial; text-align:center; margin:0; padding:20px; }
+video, canvas { border: 2px solid #4e9eff; border-radius:12px; max-width:100%; }
+#output { margin-top: 20px; font-size: 24px; color: #4e9eff; min-height:50px; }
+button { padding: 12px; font-size: 16px; margin-top: 10px; border:none; border-radius:8px; background:#4e9eff; color:white; cursor:pointer; }
+button:hover { background:#2e7ce6; }
+.container { display:flex; flex-direction:column; align-items:center; }
+</style>
+</head>
+<body>
+<h2>🎥 Жеке Жесттерді Тану</h2>
+<div class="container">
+<video id="video" width="640" height="480" autoplay></video>
+<canvas id="canvas" width="640" height="480"></canvas>
+<div>
+<input id="gestureName" type="text" placeholder="Жест атауы (латын әріптері)" />
+<button id="recordBtn">📌 Жазу</button>
+<button id="trainBtn">🚀 Оқыту</button>
+<button id="startBtn">📹 Камераны қосу</button>
+</div>
+<div id="output">Жестіңіз мұнда көрсетіледі...</div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.9.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+<script>
+const videoElement = document.getElementById('video');
+const canvasElement = document.getElementById('canvas');
+const ctx = canvasElement.getContext('2d');
+const output = document.getElementById('output');
+const gestureInput = document.getElementById('gestureName');
+
+let camera = null;
+let recording = false;
+let currentGesture = '';
+let dataset = [];
+
+let model = null;
+let LABELS = [];
+
+const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+hands.setOptions({maxNumHands:1, modelComplexity:1, minDetectionConfidence:0.7, minTrackingConfidence:0.7});
+
+hands.onResults(results => {
+    ctx.clearRect(0,0,canvasElement.width, canvasElement.height);
+    if(results.multiHandLandmarks && results.multiHandLandmarks.length > 0){
+        const landmarks = results.multiHandLandmarks[0];
+        // рисуем скелет
+        for(let i=0;i<landmarks.length;i++){
+            const x = landmarks[i].x*canvasElement.width;
+            const y = landmarks[i].y*canvasElement.height;
+            ctx.beginPath(); ctx.arc(x,y,5,0,2*Math.PI); ctx.fillStyle='#4e9eff'; ctx.fill();
+        }
+        // запись для обучения
+        if(recording && currentGesture!==''){
+            dataset.push({landmarks: landmarks.flatMap(p=>[p.x,p.y,p.z]), label: currentGesture});
+        }
+        // предсказание
+        if(model){
+            const inputTensor = tf.tensor2d([landmarks.flatMap(p=>[p.x,p.y,p.z])]);
+            const pred = model.predict(inputTensor);
+            const index = pred.argMax(-1).dataSync()[0];
+            output.innerText = LABELS[index];
+            inputTensor.dispose(); pred.dispose();
+        }
+    } else {
+        if(!model) output.innerText = 'Жест анықталған жоқ';
+    }
+});
+
+// ====== Кнопки ======
+document.getElementById('startBtn').onclick = () => {
+    camera = new Camera(videoElement, {
+        onFrame: async ()=>{ await hands.send({image:videoElement}); },
+        width:640,
+        height:480
+    });
+    camera.start();
+};
+
+document.getElementById('recordBtn').onclick = () => {
+    const name = gestureInput.value.trim();
+    if(!name){ alert('Жест атауын енгізіңіз!'); return; }
+    currentGesture = name;
+    recording = !recording;
+    document.getElementById('recordBtn').innerText = recording ? '🛑 Жазуды тоқтату' : '📌 Жазу';
+};
+
+document.getElementById('trainBtn').onclick = async () => {
+    if(dataset.length==0){ alert('Алдымен деректер жинаңыз!'); return; }
+    LABELS = [...new Set(dataset.map(d=>d.label))];
+    const X = tf.tensor2d(dataset.map(d=>d.landmarks));
+    const y = tf.tensor2d(dataset.map(d=>{
+        const arr = new Array(LABELS.length).fill(0);
+        arr[LABELS.indexOf(d.label)] = 1;
+        return arr;
+    }));
+    model = tf.sequential();
+    model.add(tf.layers.dense({inputShape:[63], units:128, activation:'relu'}));
+    model.add(tf.layers.dense({units:64, activation:'relu'}));
+    model.add(tf.layers.dense({units:LABELS.length, activation:'softmax'}));
+    model.compile({optimizer:'adam', loss:'categoricalCrossentropy', metrics:['accuracy']});
+    await model.fit(X,y,{epochs:50});
+    X.dispose(); y.dispose();
+    alert('Оқыту аяқталды! Енді жаңа жесттерді сынап көріңіз.');
+};
+</script>
+</body>
+</html>
+
